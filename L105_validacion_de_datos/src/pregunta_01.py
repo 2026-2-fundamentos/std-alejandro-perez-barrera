@@ -1,3 +1,44 @@
+import pandas as pd
+from pathlib import Path
+import json
+
+RUTA_ACTIVIDAD = Path(__file__).resolve().parents[1]
+
+def leer_gz_csv(ruta: Path) -> pd.DataFrame:
+    """
+    Lee un archivo CSV comprimido en GZIP y lo devuelve como un DataFrame de pandas.
+    """
+    return pd.read_csv(ruta, compression="gzip")
+
+def supplier_id_repetido(df: pd.DataFrame) -> int:
+    """
+    Cuenta la cantidad de filas cuyo `supplier_id` aparece más de una vez.
+    """
+    return int(df['supplier_id'].duplicated(keep=False).sum())
+
+def correo_invalido(df: pd.DataFrame) -> int:
+    """
+    Verifica si un correo electrónico es inválido y retorna el conteo de inálidos.
+    """
+    copia_df = df.copy()
+    copia_df["contact_email"] = copia_df["contact_email"].str.strip()
+    
+    # Convertir a minúsculas
+    copia_df["contact_email"] = copia_df["contact_email"].str.lower()
+
+    # Quitar 'sin correo' y reemplazarlo por NaN
+    copia_df["contact_email"] = copia_df["contact_email"].replace("sin correo", pd.NA)
+
+    # Retornar nulos
+    return int(copia_df["contact_email"].isnull().sum())
+
+def valor_invalido(df: pd.DataFrame) -> int:
+    """
+    Contar cuantos valores de la columna `units` no son enteros positivos.
+    """
+    return int((df["units"] < 0).sum())
+
+
 def main():
     """
     Antes de limpiar o analizar un conjunto de datos, un analista debe
@@ -47,5 +88,50 @@ def main():
           "country_values": [" Colombia ", "CO", ...]
         }
     """
+    df = leer_gz_csv(RUTA_ACTIVIDAD / "data" / "ventas.csv.gz")
 
-    raise NotImplementedError
+    # Normalizar los encabezados
+    df.columns = df.columns.str.strip().str.lower().str.replace(" ", "_")
+
+    # Definir las columnas requeridas
+    columnas_requeridas = {
+        "supplier_id",
+        "supplier",
+        "country",
+        "city",
+        "purchase_date",
+        "amount",
+        "discount",
+        "weight",
+        "units",
+        "unit_price",
+        "contact_email"
+    }
+
+    # Calcular el reporte
+    reporte = {
+        "row_count": df.shape[0],
+        "column_count": df.shape[1],
+        "missing_required_columns": sorted(columnas_requeridas - set(df.columns)),
+        "unexpected_columns": sorted(set(df.columns) - columnas_requeridas),
+        "duplicate_row_count": int(df.duplicated().sum()),
+        "duplicate_supplier_id_row_count": supplier_id_repetido(df),
+        "missing_value_count_by_column": {
+            col: int(df[col].isnull().sum() + (df[col] == "N/A").sum())
+            for col in df.columns
+        },
+        "invalid_email_count": correo_invalido(df),
+        "invalid_unit_count": valor_invalido(df),
+        "country_values": sorted(df["country"].unique())
+    }
+
+    # Guardar el reporte en un archivo JSON
+    reporte_path = RUTA_ACTIVIDAD / "submission" / "data_quality_report.json"
+    reporte_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with open(reporte_path, "w") as f:
+        
+        json.dump(reporte, f, indent=4)
+
+if __name__ == "__main__":
+    main()
