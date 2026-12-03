@@ -1,3 +1,91 @@
+import pandas as pd
+from pathlib import Path
+import json
+
+RUTA_ACTIVIDAD = Path(__file__).resolve().parents[1]
+
+def leer_gz_csv(ruta: Path) -> pd.DataFrame:
+    """
+    Lee un archivo CSV comprimido en GZIP y lo devuelve como un DataFrame de pandas.
+    """
+    return pd.read_csv(ruta, compression="gzip")
+
+def medir_riesgo_original(df):
+
+    cuasi_identificadores = ["age", "sex", "bmi", "children", "region"]
+    clases = df.groupby(cuasi_identificadores).size()
+
+    k_original = int(clases.min())
+    registros_unicos = int((clases == 1).sum())
+    return k_original, registros_unicos
+
+def generalizar(df_in: pd.DataFrame) -> pd.DataFrame:
+    """
+    Generaliza los cuasi-identificadores según las reglas especificadas.
+    """
+    df = df_in.copy()
+
+    # Generalizar age
+    df["age_group"] = pd.cut(
+        df["age"], 
+        bins=[18, 30, 40, 50, 65], 
+        labels=["18-29", "30-39", "40-49", "50-64"],
+        right=False
+    )
+
+    # Generalizar bmi
+    df["bmi_group"] = pd.cut(
+        df["bmi"], 
+        bins=[0, 18.5, 25, 30, float("inf")], 
+        labels=["bajo peso", "normal", "sobrepeso", "obesidad"],
+        right=False
+    )
+
+    # Generalizar children
+    df["children_group"] = pd.cut(
+        df["children"], 
+        bins=[0, 1, 3, float("inf")], 
+        labels=["0", "1-2", "3+"],
+        right=False
+    )
+
+    return df
+
+def evaluar_esquema(df, cuasi_identificadores, k=5):
+
+    grupos = df.groupby(cuasi_identificadores, observed=True)
+
+    clases = grupos.size()
+
+    # Tamaño de cada clase de equivalencia
+    tamanos = grupos["smoker"].transform("size")
+
+    # Registros publicables: aquellos que pertenecen a clases con al menos k registros
+    registros_publicables = df[tamanos >= k].copy()
+
+    # Clases publicables: aquellas con al menos k registros
+    clases_publicables = registros_publicables.groupby(
+        cuasi_identificadores, 
+        observed=True
+    )["smoker"].agg(["size", "nunique"])
+
+    # Clases sin diversidad en el atributo sensible
+    clases_sin_diversidad = clases_publicables[clases_publicables["nunique"] == 1]
+
+    # Cocinar el reporte del esquema
+    reporte_esquema = {
+        "quasi_identifiers": cuasi_identificadores,
+        "equivalence_classes": int(len(clases)),
+        "k_before_suppression": int(tamanos.min()),
+        "suppressed_records": int(len(df) - len(registros_publicables)),
+        "published_records": int(len(registros_publicables)),
+        "published_classes": int(len(clases_publicables)),
+        "classes_without_smoker_diversity": int(len(clases_sin_diversidad)),
+        "records_without_smoker_diversity": int(clases_sin_diversidad["size"].sum())
+    }
+
+    return registros_publicables, reporte_esquema
+
 def pregunta_01():
     """
     Una aseguradora quiere publicar datos de sus afiliados para que un grupo
@@ -80,4 +168,70 @@ def pregunta_01():
         }
     """
 
-    raise NotImplementedError
+    df = leer_gz_csv(RUTA_ACTIVIDAD / "data" / "insurance.csv.gz")
+
+    k_original, registros_unicos = medir_riesgo_original(df)
+
+    print(f"Medición del riesgo original: k = {k_original}, registros únicos = {registros_unicos}")
+
+    df_generalizado = generalizar(df)
+
+    # Esquemas
+    esquemas = {
+        "with_children": [
+            "age_group",
+            "sex",
+            "bmi_group",
+            "children_group",
+            "region"
+        ],
+        "without_children": [
+            "age_group",
+            "sex",
+            "bmi_group",
+            "region"
+        ]
+    }
+
+    reportes = {}
+    registros_publicables_esquemas = {}
+
+    # Evaluar cada esquema
+    for nombre_esquema, cuasi_identificadores in esquemas.items():
+        registros_publicables, reporte_esquema = evaluar_esquema(df_generalizado, cuasi_identificadores)
+
+        reportes[nombre_esquema] = reporte_esquema
+        registros_publicables_esquemas[nombre_esquema] = registros_publicables
+
+    # Seleccionar el esquema que suprime menos registros
+    esquema_seleccionado = min(reportes, key=lambda x: reportes[x]["suppressed_records"])
+
+    # Seleccionar las columnas a publicar
+    columnas_selectas = esquemas[esquema_seleccionado] + ["smoker", "charges"]
+
+    df_publicado = registros_publicables_esquemas[esquema_seleccionado][columnas_selectas]
+
+    # Reporte
+    reporte_final = {
+        "original_k": k_original,
+        "original_unique_records": registros_unicos,
+        "schemes": reportes,
+        "selected_scheme": esquema_seleccionado,
+        "mean_charges_original": float(df["charges"].mean()),
+        "mean_charges_published": float(df_publicado["charges"].mean()),
+        "smoker_rate_original": float((df["smoker"] == "yes").mean()),
+        "smoker_rate_published": float((df_publicado["smoker"] == "yes").mean())
+    }
+    
+    # Guardar el reporte en un archivo JSON
+    with open(RUTA_ACTIVIDAD / "submission" / "privacy_report.json", "w") as archivo:
+        json.dump(reporte_final, archivo, indent=4, ensure_ascii=False)
+
+    # Guardar los registros publicados en un archivo CSV
+    df_publicado.to_csv(RUTA_ACTIVIDAD / "submission" / "insurance_published.csv", index=False)
+
+    # Retornar el reporte final
+    return reporte_final
+
+if __name__ == "__main__":
+    pregunta_01()
