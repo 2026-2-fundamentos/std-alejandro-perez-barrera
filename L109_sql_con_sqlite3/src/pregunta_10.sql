@@ -25,3 +25,4 @@
 --
 --  Escriba su consulta debajo de esta línea.
 --
+SELECT * FROM TBL0 WHERE c02 >= 300;
